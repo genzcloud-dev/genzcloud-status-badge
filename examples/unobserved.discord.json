@@ -1,0 +1,34 @@
+{
+  "username": "GENZCLOUD Status",
+  "allowed_mentions": {
+    "parse": []
+  },
+  "tts": false,
+  "embeds": [
+    {
+      "title": "GENZCLOUD · Deployment status",
+      "description": "No deployment status has been observed. No API request was made.",
+      "color": 6649228,
+      "fields": [
+        {
+          "name": "Observed status",
+          "value": "UNKNOWN",
+          "inline": true
+        },
+        {
+          "name": "Source",
+          "value": "No observation",
+          "inline": true
+        },
+        {
+          "name": "Last observed (UTC)",
+          "value": "No observation",
+          "inline": false
+        }
+      ],
+      "footer": {
+        "text": "GENZCLOUD Status Badge · Static observation"
+      }
+    }
+  ]
+}
