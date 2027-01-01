@@ -1,0 +1,23 @@
+{
+  "name": "@genzcloud-dev/status-badge",
+  "version": "0.1.0",
+  "description": "Read-only, explicitly refreshed GENZCLOUD deployment status SVG badges",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "bin": {
+    "genzcloud-status-badge": "./cli.mjs"
+  },
+  "exports": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "cli.mjs",
+    "README.md",
+    "examples/unobserved.svg"
+  ],
+  "scripts": {
+    "check": "node --check cli.mjs && node --check index.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}
