@@ -1,3 +1,5 @@
+import {readFileSync} from "node:fs";
+const logoPng=readFileSync(new URL("./assets/genzcloud-cloud-g.png",import.meta.url)).toString("base64");
 const OFFICIAL_ORIGIN="https://genzcloud.site";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCOPED=/^gzc_cli_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
@@ -79,7 +81,7 @@ export async function observeDeployment({projectId,deploymentId,token,localApiUr
  const origin=local?checkedLocalOrigin(localApiUrl):OFFICIAL_ORIGIN;
  const bearer=readToken(local?localToken:token,local);
  let response;try{
-  response=await fetch(origin+"/api/projects/"+p+"/deployments/"+d,{method:"GET",headers:{accept:"application/json",authorization:"Bearer "+bearer,"user-agent":"genzcloud-status-badge/0.1.0"},redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(15000)});
+  response=await fetch(origin+"/api/projects/"+p+"/deployments/"+d,{method:"GET",headers:{accept:"application/json",authorization:"Bearer "+bearer,"user-agent":"genzcloud-status-badge/0.2.0"},redirect:"manual",cache:"no-store",signal:AbortSignal.timeout(15000)});
  }catch{fail("Could not reach GENZCLOUD. No badge was updated.");}
  if(response.status!==200){
   await response.body?.cancel().catch(()=>{});
@@ -103,19 +105,61 @@ export function renderBadge(observation){
  const source=labels[safe.source];
  const note=time?"Last observed "+time+" · "+source:"No observation · No API request made";
  const description="GENZCLOUD deployment "+status.toLowerCase()+". "+note+". Deployment state is not live uptime.";
- const width=Math.max(340,Math.ceil(note.length*6.35+28));
+ const width=Math.max(365,Math.ceil(note.length*6.35+28));
  const pill=Math.max(96,status.length*7.2+32),labelX=width-pill/2-10;
  return '<?xml version="1.0" encoding="UTF-8"?>\n'
  +'<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="52" viewBox="0 0 '+width+' 52" role="img" aria-labelledby="title desc">\n'
  +'<title id="title">'+escapeXml("GENZCLOUD deployment · "+status)+'</title>\n'
  +'<desc id="desc">'+escapeXml(description)+'</desc>\n'
  +'<rect x="0.5" y="0.5" width="'+(width-1)+'" height="51" rx="9" fill="#101d33" stroke="#425978"/>\n'
- +'<rect x="11" y="9" width="23" height="23" rx="6" fill="#235bd8"/>\n'
- +'<path d="M17 20.5a4.6 4.6 0 0 1 9.2 0h-3.4m0 0v3.5h5" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>\n'
- +'<text x="42" y="23" fill="#edf4ff" font-family="Verdana,Arial,sans-serif" font-size="12" font-weight="700">GENZCLOUD deployment</text>\n'
+ +'<image x="11" y="10" width="35" height="22" preserveAspectRatio="xMidYMid meet" href="data:image/png;base64,'+logoPng+'"/>\n'
+ +'<text x="54" y="23" fill="#edf4ff" font-family="Verdana,Arial,sans-serif" font-size="12" font-weight="700">GENZCLOUD deployment</text>\n'
  +'<rect x="'+(width-pill-10)+'" y="9" width="'+pill+'" height="23" rx="5" fill="'+fill+'"/>\n'
  +'<circle cx="'+(width-pill-1)+'" cy="20.5" r="3.5" fill="'+dot+'"/>\n'
  +'<text x="'+(labelX+5)+'" y="24" fill="'+ink+'" text-anchor="middle" font-family="Verdana,Arial,sans-serif" font-size="11" font-weight="700">'+escapeXml(status)+'</text>\n'
  +'<text x="12" y="43" fill="#b9d0ef" font-family="Verdana,Arial,sans-serif" font-size="10">'+escapeXml(note)+'</text>\n'
  +'</svg>\n';
+}
+
+const discordColors={live:0x23a66f,queued:0x7890ad,building:0x3b82f6,deploying:0x3b82f6,failed:0xdb4055,canceled:0xe4a352,rolled_back:0xe4a352,stopped:0x65758c,unknown:0x65758c};
+/** No untrusted strings, mentions, IDs, project URLs, or credentials are included. */
+export function renderDiscordPayload(observation){
+ const safe=safeObservation(observation),status=styles[safe.status][0];
+ const fields=[
+  {name:"Observed status",value:status,inline:true},
+  {name:"Source",value:labels[safe.source],inline:true},
+  {name:"Last observed (UTC)",value:safe.observedAt?safe.observedAt.slice(0,19).replace("T"," ")+" UTC":"No observation",inline:false}
+ ];
+ const embed={
+  title:"GENZCLOUD · Deployment status",
+  description:safe.source==="unobserved"?"No deployment status has been observed. No API request was made.":"Last observed deployment state; this is not a live uptime guarantee.",
+  color:discordColors[safe.status],
+  fields,
+  footer:{text:"GENZCLOUD Status Badge · "+(safe.source==="local-test"?"LOCAL TEST — not production":"Static observation")}
+ };
+ if(safe.observedAt)embed.timestamp=safe.observedAt;
+ return {username:"GENZCLOUD Status",allowed_mentions:{parse:[]},tts:false,embeds:[embed]};
+}
+function discordEndpoint(value){
+ // This intentionally accepts only a canonical incoming Discord webhook, no alternate hosts, query, fragments or userinfo.
+ if(typeof value!=="string"||value.length>512||/\s/.test(value)||!/^https:\/\/discord\.com\/api\/webhooks\/[0-9]{17,22}\/[A-Za-z0-9_-]{30,200}$/.test(value))
+  fail("Set GENZCLOUD_DISCORD_WEBHOOK_URL to a canonical official Discord webhook URL.");
+ const url=new URL(value);url.searchParams.set("wait","true");return url;
+}
+/** Validate configuration before a user-triggered observation. Do not expose the secret URL. */
+export function validateDiscordWebhookUrl(value){discordEndpoint(value);return true;}
+/** Only call after an explicit user decision to notify Discord. Exactly one request; never retries. */
+export async function sendDiscord(observation,{webhookUrl}={}){
+ const safe=safeObservation(observation);
+ if(!["authorized-api","workflow-result"].includes(safe.source))fail("Discord sends require a real authorized API or trusted workflow observation; local tests and unobserved badges cannot be sent.");
+ const endpoint=discordEndpoint(webhookUrl);
+ const payload=renderDiscordPayload(safe);let response;
+ try{
+  response=await fetch(endpoint,{method:"POST",headers:{"content-type":"application/json",accept:"application/json","user-agent":"genzcloud-status-badge/0.2.0"},body:JSON.stringify(payload),redirect:"manual",signal:AbortSignal.timeout(15000)});
+ }catch{fail("Discord delivery could not be confirmed. Check the channel before trying again.");}
+ await response.body?.cancel().catch(()=>{});
+ if(response.status===200)return {accepted:true};
+ if(response.status>=300&&response.status<400)fail("Discord redirect blocked. No retry was attempted.");
+ if(response.status===429)fail("Discord rate-limited the request. No retry was attempted.");
+ fail("Discord did not confirm delivery. Check the channel before trying again.");
 }

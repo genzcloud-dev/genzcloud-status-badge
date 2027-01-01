@@ -1,8 +1,8 @@
 # GENZCLOUD Status Badge
 
-**Build. Deploy. Ship.** | Developer Beta | v0.1.0
+**Build. Deploy. Ship.** | Developer Beta | v0.2.0
 
-Generate a compact static SVG badge showing the **last observed deployment status**. It is intended for a GitHub README, not a public live-status endpoint or an uptime monitor.
+Generate a compact static SVG badge or a Discord embed showing the **last observed deployment status**, with the official GENZCLOUD cloud/G logo embedded in the SVG. It is intended for a GitHub README, not a public live-status endpoint or an uptime monitor.
 
 ![GENZCLOUD status badge with no observations](examples/unobserved.svg)
 
@@ -58,6 +58,30 @@ genzcloud-status-badge from-result --input ./deployment.result.json --observed-a
 
 This mode never contacts GENZCLOUD. Keep raw JSON, logs, project/deployment IDs and tokens out of your public repository; commit only the generated SVG after reviewing it. The utility exports only a normalized status, an observation timestamp and a fixed source label. It does not publish the raw JSON or private IDs.
 
+## Discord notification (optional)
+
+No webhook is contacted by default. Both real observation modes can generate a sanitized Discord webhook payload as a JSON file, without sending anything or making an additional GENZCLOUD request:
+
+~~~sh
+genzcloud-status-badge from-result --input ./deployment.result.json --observed-at "$OBSERVED_AT_UTC" --discord-json status.discord.json
+~~~
+
+Use --output status.svg and --discord-json status.discord.json together if you need both files. The JSON is an embed payload with only normalized status, UTC observation time, fixed source, a status color and a contextual description. It disables all mentions and contains no project/deployment IDs, private URL, logs, raw response or token. The [unobserved fixture](examples/unobserved.discord.json) makes no real status claim.
+
+For an explicit one-time notification to your own Discord channel, privately set the official incoming webhook URL in **GENZCLOUD_DISCORD_WEBHOOK_URL**. Keep it in the current process's protected environment; never put it into a command argument, README, repo file, screenshot or public workflow. The tool accepts only canonical HTTPS URLs on the exact discord.com incoming-webhook endpoint; no redirects, alternate domains, query strings, or third-party URLs.
+
+When you intentionally want to post an existing trusted observation, use:
+
+~~~sh
+genzcloud-status-badge from-result --input ./deployment.result.json --observed-at "$OBSERVED_AT_UTC" --send-discord
+~~~
+
+This is an external message send. Choose the correct channel and explicitly pass --send-discord only when you want a message posted. The sender requests server confirmation (wait=true), performs one attempt only, never retries automatically, and never prints the webhook URL, token, or Discord response. If delivery is not confirmed, inspect the channel before retrying to avoid duplicate messages. The caller's Discord webhook can be expired, disabled or rate-limited. No unobserved or local-test fixture can be sent. An export alone cannot send anything.
+
+You may also explicitly add --send-discord to an authorized one-time check when the GENZCLOUD hosting is known to be available. It stays subject to the same no-polling and cooldown constraints as Option A. Never create a recurring check or schedule from this utility.
+
+See the [official Discord webhook reference](https://docs.discord.com/developers/resources/webhook#execute-webhook).
+
 ## Add the badge to a GitHub README
 
 Copy the reviewed `status.svg` into the desired public repository, then add:
@@ -89,13 +113,15 @@ Unknown strings are not echoed. A network error, expired session, or rate limit 
 ## Library
 
 ```js
-import { renderBadge, observeDeployment } from '@genzcloud-dev/status-badge';
-const svg = renderBadge({ status: 'unknown', source: 'unobserved', observedAt: null });
+import { renderBadge, renderDiscordPayload, observeDeployment } from '@genzcloud-dev/status-badge';
+const observation = { status: 'unknown', source: 'unobserved', observedAt: null };
+const svg = renderBadge(observation);
+const discordPayload = renderDiscordPayload(observation);
 // observeDeployment needs an explicit authorized session token and project/deployment IDs.
 // It performs one read-only request, never retries, and returns only display-safe metadata.
 ```
 
-Use this library in Node, not browser JavaScript. The badge is static and does not contain any scripts, remote images, queries, links, external fonts, project IDs, deployment IDs, URLs, tokens or logs.
+Use this library in Node, not browser JavaScript. The badge is static. It embeds a small PNG derived directly from GENZCLOUD's official cloud/G icon (transparent padding cropped and scaled to 128×80, using the original graphic, not a traced/recreated icon). It contains no scripts, externally hosted images, queries, links, external fonts, project IDs, deployment IDs, private URLs, tokens or logs.
 
 ## Development and contract
 
@@ -105,7 +131,7 @@ npm test
 npm pack --dry-run
 ~~~
 
-Tests use the official public deployment state contract, local fixtures, and a loopback HTTP mock; they never contact production. An explicit local test mode labels its output "LOCAL TEST" and requires a separate `GENZCLOUD_LOCAL_TOKEN`, preventing accidental forwarding of the production token to an alternate origin.
+Tests use the official public deployment state contract, local fixtures, a loopback HTTP mock, and mocked Discord requests; they never contact production or Discord. An explicit local test mode labels its output "LOCAL TEST" and requires a separate `GENZCLOUD_LOCAL_TOKEN`, preventing accidental forwarding of the production token to an alternate origin.
 
 GENZCLOUD is currently a Developer Beta for approved static/eligible React/Vite deployments. Server-side ownership, authorization, rate limits and browser verification remain in effect. There is no verified unauthenticated public deployment status endpoint.
 

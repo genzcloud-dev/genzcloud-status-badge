@@ -1,7 +1,7 @@
 {
   "name": "@genzcloud-dev/status-badge",
-  "version": "0.1.0",
-  "description": "Read-only, explicitly refreshed GENZCLOUD deployment status SVG badges",
+  "version": "0.2.0",
+  "description": "Explicitly refreshed GENZCLOUD deployment status SVG badges and Discord embeds",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -14,7 +14,9 @@
     "index.mjs",
     "cli.mjs",
     "README.md",
-    "examples/unobserved.svg"
+    "examples/unobserved.svg",
+    "assets/genzcloud-cloud-g.png",
+    "examples/unobserved.discord.json"
   ],
   "scripts": {
     "check": "node --check cli.mjs && node --check index.mjs",
