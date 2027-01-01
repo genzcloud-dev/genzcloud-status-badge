@@ -5,8 +5,8 @@ import {spawn} from "node:child_process";
 import {mkdtemp,readFile,writeFile,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
-import {fileURLToPath} from "node:url";
-import {BadgeError,escapeXml,normalizeStatus,safeObservation,observationFromResult,observeDeployment,renderBadge} from "../index.mjs";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import {BadgeError,escapeXml,normalizeStatus,safeObservation,observationFromResult,observeDeployment,renderBadge,renderDiscordPayload,sendDiscord,validateDiscordWebhookUrl} from "../index.mjs";
 
 const root=resolve(fileURLToPath(new URL("..",import.meta.url))),project="11111111-1111-4111-8111-111111111111",deployment="22222222-2222-4222-8222-222222222222",other="33333333-3333-4333-8333-333333333333";
 const observedAt="2020-01-01T12:34:56Z",fakeToken="gzc_cli_TEST_ONLY.fixtures.not_real";
@@ -39,10 +39,12 @@ after(async()=>{
  // Only the unique test directory created above is removed.
  if(dir)await rm(dir,{recursive:true,force:true});
 });
-function run(args,{input,localToken="local-only-fixture",hostedToken=fakeToken}={}){
+function run(args,{input,localToken="local-only-fixture",hostedToken=fakeToken,webhookUrl,preload}={}){
  return new Promise((resolve,reject)=>{
   const env={...process.env,GENZCLOUD_TOKEN:hostedToken,GENZCLOUD_LOCAL_TOKEN:localToken};
-  const child=spawn(process.execPath,[join(root,"cli.mjs"),...args],{env,cwd:root,stdio:["pipe","pipe","pipe"]});
+  delete env.GENZCLOUD_DISCORD_WEBHOOK_URL;if(webhookUrl!==undefined)env.GENZCLOUD_DISCORD_WEBHOOK_URL=webhookUrl;
+  const flags=preload?["--import",pathToFileURL(preload).href]:[];
+  const child=spawn(process.execPath,[...flags,join(root,"cli.mjs"),...args],{env,cwd:root,stdio:["pipe","pipe","pipe"]});
   let out="",err="";child.stdout.on("data",d=>out+=d);child.stderr.on("data",d=>err+=d);child.on("error",reject);child.on("close",code=>resolve({code,out,err}));
   child.stdin.end(input);
  });
@@ -61,11 +63,11 @@ test("workflow result uses supplied actual observation time; private data stripp
  for(const bad of ["not-time","2020-02-31T12:34:56Z","2020-01-01T12:34:56+07:00","2099-01-01T12:34:56Z"])assert.throws(()=>observationFromResult(envelope,bad),BadgeError);
  assert.throws(()=>observationFromResult({id:"not-uuid",status:"live"},observedAt),BadgeError);
  const svg=renderBadge(observationFromResult(envelope,observedAt));assert.match(svg,/LIVE/);assert.match(svg,/Last observed 2020-01-01 12:34:56 UTC/);assert.match(svg,/Workflow result \(provided\)/);
- assert.doesNotMatch(svg,/PRIVATE_TEST|PRIVATE_FIXTURE|example\.invalid|11111111|22222222|<script|href=/);
+ assert.doesNotMatch(svg,/PRIVATE_TEST|PRIVATE_FIXTURE|example\.invalid|11111111|22222222|<script|href="https?:/);
 });
-test("unobserved SVG matches committed template and has no observation",async()=>{
+test("unobserved SVG matches committed template, embeds original logo PNG, and has no observation",async()=>{
  const example=await readFile(join(root,"examples/unobserved.svg"),"utf8");
- assert.equal(example,renderBadge({source:"unobserved",status:"unknown"}));assert.match(example,/No observation/);assert.match(example,/UNKNOWN/);assert.doesNotMatch(example,/Last observed|2020-|LIVE/);
+ assert.equal(example,renderBadge({source:"unobserved",status:"unknown"}));assert.match(example,/No observation/);assert.match(example,/UNKNOWN/);assert.doesNotMatch(example,/Last observed|2020-|LIVE/);const embedded=example.match(/href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);assert.ok(embedded);assert.deepEqual(Buffer.from(embedded[1],"base64"),await readFile(join(root,"assets/genzcloud-cloud-g.png")));assert.doesNotMatch(example,/href="https?:|<script|<foreignObject/);
 });
 test("hosted API uses exactly one authorized GET and no redirects (fetch mocked, no production contact)",async t=>{
  let count=0;t.mock.method(globalThis,"fetch",async(url,options)=>{
@@ -116,4 +118,63 @@ test("unsafe URL, missing local token, invalid UUID and invalid output rejected 
  const id=checkArgs(output);id[id.indexOf("--deployment")+1]="../admin";assert.equal((await run(id)).code,1);
  const wrong=checkArgs(output);wrong[wrong.indexOf("--output")+1]=join(dir,"unexpected.json");assert.equal((await run(wrong)).code,1);
  assert.equal(requests.length,start);
+});
+
+
+const webhookFixture="https://discord.com/api/webhooks/123456789012345678/"+("MOCK_ONLY_NOT_REAL_".repeat(3));
+test("safe Discord payload preserves only normalized observation; unobserved fixture matches",async()=>{
+ const safe=observationFromResult(envelope,observedAt),payload=renderDiscordPayload(safe);
+ assert.deepEqual(payload.allowed_mentions,{parse:[]});assert.equal(payload.tts,false);assert.equal(payload.embeds.length,1);
+ assert.deepEqual(payload.embeds[0].fields,[
+  {name:"Observed status",value:"LIVE",inline:true},
+  {name:"Source",value:"Workflow result (provided)",inline:true},
+  {name:"Last observed (UTC)",value:"2020-01-01 12:34:56 UTC",inline:false}
+ ]);
+ assert.equal(payload.embeds[0].timestamp,"2020-01-01T12:34:56.000Z");
+ assert.doesNotMatch(JSON.stringify(payload),/PRIVATE_|example\.invalid|22222222|11111111|gzc_cli_|https?:\/\//);
+ const unobserved=renderDiscordPayload({source:"unobserved",status:"live"}),fixtureJson=JSON.parse(await readFile(join(root,"examples/unobserved.discord.json"),"utf8"));
+ assert.deepEqual(fixtureJson,unobserved);assert.equal(unobserved.embeds[0].fields[0].value,"UNKNOWN");assert.equal(unobserved.embeds[0].fields[2].value,"No observation");assert.equal("timestamp"in unobserved.embeds[0],false);
+ const unknown=renderDiscordPayload({status:"<@everyone> PRIVATE_TEST",source:"local-test",observedAt});
+ assert.match(JSON.stringify(unknown),/LOCAL TEST/);assert.match(JSON.stringify(unknown),/UNKNOWN/);assert.doesNotMatch(JSON.stringify(unknown),/@everyone|PRIVATE_TEST/);
+});
+test("explicit send posts one sanitized embed, waits for official confirmation, no redirects or credential disclosure (mock only)",async t=>{
+ let calls=0;
+ t.mock.method(globalThis,"fetch",async(url,options)=>{
+  calls++;assert.equal(calls,1);assert.equal(String(url),webhookFixture+"?wait=true");assert.equal(options.method,"POST");assert.equal(options.redirect,"manual");
+  assert.equal(options.headers["content-type"],"application/json");assert.ok(!("authorization"in options.headers));
+  assert.deepEqual(JSON.parse(options.body),renderDiscordPayload(observationFromResult(envelope,observedAt)));
+  assert.doesNotMatch(options.body,/MOCK_ONLY_NOT_REAL|PRIVATE_|22222222/);
+  return new Response(JSON.stringify({id:"DISCORD_RESPONSE_PRIVATE",token:"DO_NOT_PRINT"}),{status:200,headers:{"Content-Type":"application/json"}});
+ });
+ assert.equal(validateDiscordWebhookUrl(webhookFixture),true);
+ assert.deepEqual(await sendDiscord(observationFromResult(envelope,observedAt),{webhookUrl:webhookFixture}),{accepted:true});assert.equal(calls,1);
+ for(const bad of [undefined,"http://discord.com/api/webhooks/123456789012345678/"+("A".repeat(40)),webhookFixture.replace("discord.com","discord.com.evil.invalid"),webhookFixture.replace("discord.com","discord.com@evil.invalid"),webhookFixture.replace("discord.com","discord.com:444"),webhookFixture+"?thread_id=123",webhookFixture+"#fragment",webhookFixture+"/",webhookFixture+"\n",webhookFixture.replace("discord.com","discordapp.com")]){
+  assert.throws(()=>validateDiscordWebhookUrl(bad),BadgeError);
+  await assert.rejects(sendDiscord(observationFromResult(envelope,observedAt),{webhookUrl:bad}),err=>err instanceof BadgeError&&!String(err).includes("MOCK_ONLY_NOT_REAL"));
+ }
+ for(const source of ["local-test","unobserved"])await assert.rejects(sendDiscord({status:"live",source,observedAt:source==="unobserved"?null:observedAt},{webhookUrl:webhookFixture}),BadgeError);
+ assert.equal(calls,1);
+});
+test("Discord redirect, rate limit, non-confirmation and network error each use one attempt and sanitized error (mock only)",async t=>{
+ let mode=302,count=0;
+ t.mock.method(globalThis,"fetch",async()=>{count++;if(mode==="network")throw Error(webhookFixture+" PRIVATE_RESPONSE");return new Response(mode===204?null:"PRIVATE_RESPONSE",{status:mode,headers:{"Content-Type":"text/plain",Location:"https://evil.invalid/relay"}});});
+ for(const outcome of [302,429,403,500,204,"network"]){mode=outcome;const start=count;await assert.rejects(sendDiscord(observationFromResult(envelope,observedAt),{webhookUrl:webhookFixture}),err=>err instanceof BadgeError&&!String(err).includes("MOCK_ONLY_NOT_REAL")&&!String(err).includes("PRIVATE_RESPONSE"));assert.equal(count,start+1);}
+});
+test("actual CLI JSON export never sends; explicit send uses official mock only and excludes webhook from output",async()=>{
+ const marker=join(dir,"discord-mock-record.json"),preload=join(dir,"mock-discord.mjs"),output=join(dir,"embed.json");
+ await writeFile(preload,'import {writeFileSync} from "node:fs"; import assert from "node:assert/strict"; globalThis.fetch=async(url,options)=>{assert.equal(String(url),'+JSON.stringify(webhookFixture+"?wait=true")+');assert.equal(options.method,"POST");assert.equal(options.redirect,"manual");writeFileSync('+JSON.stringify(marker)+',options.body);return new Response(JSON.stringify({token:"PRIVATE_DISCORD_RESPONSE"}),{status:200,headers:{"Content-Type":"application/json"}});};');
+ let r=await run(["from-result","--input","-","--observed-at",observedAt,"--discord-json",output],{input:JSON.stringify(envelope),webhookUrl:webhookFixture,preload});
+ assert.equal(r.code,0,r.err);assert.deepEqual(JSON.parse(await readFile(output,"utf8")),renderDiscordPayload(observationFromResult(envelope,observedAt)));
+ await assert.rejects(readFile(marker,"utf8"),{code:"ENOENT"});
+ r=await run(["from-result","--input","-","--observed-at",observedAt,"--send-discord"],{input:JSON.stringify(envelope),webhookUrl:webhookFixture,preload});
+ assert.equal(r.code,0,r.err);assert.match(r.out,/Discord confirmed webhook acceptance/);assert.doesNotMatch(r.out+r.err,/PRIVATE_DISCORD|MOCK_ONLY_NOT_REAL|22222222/);
+ assert.deepEqual(JSON.parse(await readFile(marker,"utf8")),renderDiscordPayload(observationFromResult(envelope,observedAt)));
+});
+test("CLI rejects unobserved send, loopback send, and missing/unsafe webhook before API requests",async()=>{
+ const output=join(dir,"no-webhook.svg"),n=requests.length;
+ let r=await run(["init","--output",output,"--send-discord"],{webhookUrl:webhookFixture});assert.equal(r.code,1);
+ r=await run([...checkArgs(output),"--send-discord"],{webhookUrl:webhookFixture});assert.equal(r.code,1);
+ r=await run(["from-result","--input","-","--observed-at",observedAt,"--send-discord"],{input:JSON.stringify(envelope)});assert.equal(r.code,1);
+ r=await run(["from-result","--input","-","--observed-at",observedAt,"--send-discord"],{input:JSON.stringify(envelope),webhookUrl:webhookFixture.replace("discord.com","invalid.example")});assert.equal(r.code,1);
+ assert.equal(requests.length,n);
 });
